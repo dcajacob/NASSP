@@ -41,6 +41,7 @@ jobs:
       revision: ${{ steps.pin.outputs.revision }}
       archive_sha256: ${{ steps.package.outputs.sha256 }}
       suites: ${{ steps.suites.outputs.suites }}
+      countdown: ${{ steps.suites.outputs.countdown }}
     defaults:
       run:
         shell: bash
@@ -115,10 +116,9 @@ jobs:
               countdown = countdown or bool(changed.stdout.strip())
           if linked or os.environ["FULL"] == "true":
               suites.append("apollo7-linked-return")
-          if countdown or os.environ["FULL"] == "true":
-              suites.append("apollo7-countdown-recovery")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               print("suites=" + json.dumps(suites), file=out)
+              print("countdown=" + json.dumps(countdown or os.environ["FULL"] == "true"), file=out)
           PYTHON
 
   native-linux:
@@ -131,15 +131,15 @@ jobs:
     runs-on: ubuntu-24.04
     # The pinned Orbiter runtime and SDK were built on Ubuntu 26.04.
     container: ubuntu:26.04
-    timeout-minutes: ${{ matrix.suite == 'apollo7-countdown-recovery' && 350 || matrix.suite == 'apollo7-linked-return' && 300 || 75 }}
-    env:
+    timeout-minutes: ${{ matrix.suite == 'apollo7-linked-return' && 300 || 75 }}
+    env: &mission-env
       ORBITER_REVISION: ${{ needs.orbiter.outputs.revision }}
       REPLAY_SUITE: ${{ matrix.suite }}
-    defaults:
+    defaults: &mission-defaults
       run:
         shell: bash
 
-    steps:
+    steps: &mission-steps
       - name: Install build and virtual desktop dependencies
         env:
           DEBIAN_FRONTEND: noninteractive
@@ -240,9 +240,22 @@ jobs:
         if: matrix.suite == 'baseline'
         run: bash .github/native-linux/run.sh "$RUNNER_TEMP/nassp-inputs" "nassp-results" launcher
 
+      - name: Download the preceding Apollo 7 flight
+        if: matrix.checkpoint
+        uses: actions/download-artifact@v8
+        with:
+          name: native-linux-opengl-${{ matrix.checkpoint }}-results
+          path: preceding-job
+
+      - name: Restore the flown scenarios and their receipts
+        if: matrix.checkpoint
+        run: mv preceding-job/countdown-flight nassp-results/
+
       - name: Fly the replay scenarios
+        env:
+          CHECKPOINT_SUITE: ${{ matrix.checkpoint }}
         if: ${{ !cancelled() && matrix.suite != 'lunar-smoke' && steps.build.outcome == 'success' }}
-        run: bash .github/native-linux/run.sh "$RUNNER_TEMP/nassp-inputs" "nassp-results" flight "$REPLAY_SUITE"
+        run: bash .github/native-linux/run.sh "$RUNNER_TEMP/nassp-inputs" "nassp-results" flight "$REPLAY_SUITE" "$CHECKPOINT_SUITE"
 
       - name: Verify and summarize results
         if: matrix.suite != 'lunar-smoke'
@@ -261,3 +274,50 @@ jobs:
             nassp-results/
             !nassp-results/build/**
             !nassp-results/**/lvlog1b.txt
+
+  # Preserve actual flight state across the hosted runner time limit. The
+  # final verifier walks every handoff back to the stock countdown.
+  apollo7-sps3:
+    needs: orbiter
+    if: needs.orbiter.outputs.countdown == 'true'
+    name: Native Linux OpenGL (apollo7-countdown-sps3)
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    timeout-minutes: 350
+    strategy:
+      matrix:
+        include:
+          - suite: apollo7-countdown-sps3
+    env: *mission-env
+    defaults: *mission-defaults
+    steps: *mission-steps
+
+  apollo7-sps5:
+    needs: [orbiter, apollo7-sps3]
+    name: Native Linux OpenGL (apollo7-countdown-sps5)
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    timeout-minutes: 350
+    strategy:
+      matrix:
+        include:
+          - suite: apollo7-countdown-sps5
+            checkpoint: apollo7-countdown-sps3
+    env: *mission-env
+    defaults: *mission-defaults
+    steps: *mission-steps
+
+  apollo7-recovery:
+    needs: [orbiter, apollo7-sps5]
+    name: Native Linux OpenGL (apollo7-countdown-recovery)
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    timeout-minutes: 350
+    strategy:
+      matrix:
+        include:
+          - suite: apollo7-countdown-recovery
+            checkpoint: apollo7-countdown-sps5
+    env: *mission-env
+    defaults: *mission-defaults
+    steps: *mission-steps

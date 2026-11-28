@@ -64,9 +64,20 @@ case "${3:-}" in
             "$output/launcher" "$inputs/launcher-manifest.json"
         ;;
     flight)
-        if [[ "${4:-}" == apollo7-countdown-recovery ]]; then
+        countdown_options=()
+        case "${4:-}" in
+            apollo7-countdown-sps3) countdown_options=(--segment through-sps3) ;;
+            apollo7-countdown-sps5) countdown_options=(--segment through-sps5) ;;
+            apollo7-countdown-recovery)
+                if [[ "${5:-}" == apollo7-countdown-sps5 ]]; then
+                    countdown_options=(--segment after-sps5)
+                else
+                    countdown_options=(--full)
+                fi ;;
+        esac
+        if (( ${#countdown_options[@]} )); then
             xvfb-run -a -s '-screen 0 1600x1000x24 +extension GLX' python3 -B \
-                "$source_dir/.github/native-linux/apollo7_countdown.py" "$inputs" "$output/countdown-flight" --full
+                "$source_dir/.github/native-linux/apollo7_countdown.py" "$inputs" "$output/countdown-flight" "${countdown_options[@]}"
             exit
         fi
         if [[ "${4:-}" == apollo7-linked-return ]]; then

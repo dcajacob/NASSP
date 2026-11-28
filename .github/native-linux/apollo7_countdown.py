@@ -4,7 +4,6 @@ import hashlib
 import json
 import math
 import shutil
-import sys
 
 from apollo7_chain import Chain, check_leg, clock, digest, saved_orbit
 from apollo7_checks import rows
@@ -230,7 +229,7 @@ def early_burn_result(output, number, pad_name):
                 sps_used_kg=float(burn["sps_kg"]))
 
 
-def verify(output, full=False):
+def verify(output, full=False, *, through_sps3=False):
     insertion = output / "countdown"
     result = insertion_result(insertion)
     stages = [("csm-separation", "insertion-to-csm.csv", "separate_orbits"),
@@ -248,7 +247,7 @@ def verify(output, full=False):
             raise ValueError("Second phasing does not match its live PAD")
     elif field(second, "MCC_scrubbed") != "1":
         raise ValueError("Invalid MCC scrub decision")
-    if full:
+    if full or through_sps3:
         stages.extend([("ncc1-preliminary","coast.csv","advisory"),
                        ("ncc1-preliminary-uplink","uplink.csv","target_uplink_verified"),
                        ("ncc1-pad","coast.csv","advisory")])
@@ -284,9 +283,8 @@ def verify(output, full=False):
     result.update(handoffs=records, retrograde_phasing_m_s=float(rows(output / "phasing/phasing-flight.csv")[-1]["retro_dv"]))
     if not .5 < result["retrograde_phasing_m_s"] < .65:
         raise ValueError("Phasing impulse outside limits")
-    if full:
+    if full or through_sps3:
         from apollo7_checks import verify_sps3
-        from apollo7_chain import verify as verify_return
         maneuvers = [(1,"ncc1-pad"), (2,"nsr-pad"), (3,"sps3-coast")]
         if field(saved(output/"ncc2-advisory"),"MCC_scrubbed") == "0":
             maneuvers.insert(1, ("ncc2","ncc2-advisory"))
@@ -296,23 +294,43 @@ def verify(output, full=False):
             raise ValueError("Missed S-IVB stationkeeping limits")
         result["stationkeeping"] = station
         result["sps3"] = verify_sps3(output/"sps3-burn", output/"sps3-coast", previous)
+    if full:
+        from apollo7_chain import verify as verify_return
         verify_return(output/"return", previous)
         recovery = json.loads((output/"return/results.json").read_text())
         if recovery["seed_sha256"] != records[-1]["save_sha256"]:
             raise ValueError("Return did not start from the flown SPS-3 coast")
         result["return"] = recovery
-    name = "countdown-to-recovery.json" if full else "phasing-results.json"
+    name = "phasing-results.json"
+    if full:
+        name = "countdown-to-recovery.json"
+    elif through_sps3:
+        name = "countdown-to-sps3.json"
     (output / name).write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":
-    full = "--full" in sys.argv[3:]
-    inputs, output = map(Path, sys.argv[1:3])
-    chain = Chain(inputs, output)
-    phasing = fly_phasing(chain)
-    if full:
-        from apollo7_chain import main as fly_return
-        seed = fly_from_phasing(chain, phasing)
-        fly_return(chain.inputs, chain.output/"return", seed)
-    verify(chain.output, full)
+    import argparse
+    from apollo7_chain import main as fly_return
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("inputs", type=Path)
+    parser.add_argument("output", type=Path)
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--full", action="store_true")
+    options.add_argument("--segment", choices=("through-sps3", "through-sps5", "after-sps5"))
+    args = parser.parse_args()
+    if args.segment in ("through-sps5", "after-sps5"):
+        verify(args.output, through_sps3=True)
+        fly_return(args.inputs, args.output / "return", args.output / "sps3-postburn", segment=args.segment)
+        if args.segment == "after-sps5":
+            verify(args.output, full=True)
+    else:
+        chain = Chain(args.inputs, args.output)
+        phasing = fly_phasing(chain)
+        if args.full or args.segment:
+            seed = fly_from_phasing(chain, phasing)
+            if args.full:
+                fly_return(chain.inputs, chain.output / "return", seed)
+        verify(chain.output, full=args.full, through_sps3=bool(args.segment))

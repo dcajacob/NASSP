@@ -268,7 +268,7 @@ def recovery_target(output, recovery, seed):
                 alignment_error_deg_by_stage=alignment_errors)
 
 
-def verify(output, seed=SEED):
+def verify(output, seed=SEED, *, through_sps5=False):
     from apollo7_checks import rows
     from apollo7_entry import verify_burn, verify_entry
 
@@ -284,7 +284,8 @@ def verify(output, seed=SEED):
         previous = directory
     stages = [item["stage"] for item in records]
     expected = []
-    for number in range(4, 9):
+    burns = range(4, 6 if through_sps5 else 9)
+    for number in burns:
         prefix = f"sps{number}-"
         expected.append(prefix + "coast")
         if number == 5 and prefix + "retarget" in stages:
@@ -295,9 +296,15 @@ def verify(output, seed=SEED):
         required.update(("retrofire_target", "entry_reference") if number == 8 else ("external_delta_v",))
         if set(packets) != required or len(packets) != len(required):
             raise ValueError(f"{prefix}uplink: missing or unexpected CMC readbacks")
-    expected.extend(("entry-p61", "entry-separation", "entry-attitude", "entry-splashdown", "entry-recovery"))
+    if not through_sps5:
+        expected.extend(("entry-p61", "entry-separation", "entry-attitude", "entry-splashdown", "entry-recovery"))
     if stages != expected:
         raise ValueError(f"Incomplete or out-of-order flight: {stages}")
+    if through_sps5:
+        for number in burns:
+            burn_measurements(output, number, seed)
+        print(f"{len(records)} handoffs verified through SPS-5, save {digest(previous / 'saved.scn')}.")
+        return records
     verify_burn(output / "sps8-burn", output / "sps8-coast")
     verify_entry(output / "entry-separation", previous)
     splashdown = rows(output / "entry-splashdown" / "deorbit-to-entry.csv")[-1]
@@ -340,9 +347,9 @@ def atlantic_water(coastline, longitude, latitude):
     return crossings % 2 == 0
 
 
-def main(inputs, output, seed=SEED):
+def main(inputs, output, seed=SEED, *, segment="full"):
     from apollo7_four import fly as sps4
-    from apollo7_middle import fly as sps5_through_7
+    from apollo7_middle import fly_stage
     from apollo7_entry import fly as sps8_and_entry
 
     if seed == SEED and digest(seed / "saved.scn") != SEED_SHA256:
@@ -352,10 +359,22 @@ def main(inputs, output, seed=SEED):
     build = dict(orbiter_source=(chain.inputs / "orbiter-source.txt").read_text().strip(),
                  nassp_source=os.environ.get("GITHUB_SHA"),
                  engine_sha256=chain.engine_sha, seed_sha256=digest(seed / "saved.scn"))
-    (chain.output / "build.json").write_text(json.dumps(build, indent=2) + "\n")
-    previous = seed
-    for fly in (sps4, sps5_through_7, sps8_and_entry):
-        previous = fly(chain, previous)
+    manifest = chain.output / "build.json"
+    if segment == "after-sps5":
+        if json.loads(manifest.read_text()) != build:
+            raise ValueError("SPS-5 checkpoint used a different build or SPS-3 seed")
+        chain.records = verify(chain.output, seed, through_sps5=True)
+        previous = chain.output / "sps5-burn"
+    else:
+        manifest.write_text(json.dumps(build, indent=2) + "\n")
+        previous = sps4(chain, seed)
+        previous = fly_stage(chain, previous, 5)
+        if segment == "through-sps5":
+            verify(chain.output, seed, through_sps5=True)
+            return
+    for number in (6, 7):
+        previous = fly_stage(chain, previous, number)
+    sps8_and_entry(chain, previous)
     verify(chain.output, seed)
 
 
