@@ -91,6 +91,18 @@ def verify_launcher(manifest_path, output):
 
 def main(manifest_path, output, suite="baseline"):
     output = Path(output)
+    if suite in ("apollo7-countdown-sps3", "apollo7-countdown-sps5"):
+        from apollo7_countdown import verify
+        flight = output / "countdown-flight"
+        verify(flight, through_sps3=True)
+        if suite == "apollo7-countdown-sps5":
+            from apollo7_chain import verify as verify_return
+            verify_return(flight / "return", flight / "sps3-postburn", through_sps5=True)
+        return
+    if suite == "apollo7-countdown-recovery":
+        from apollo7_countdown import verify
+        verify(output / "countdown-flight", full=True)
+        return
     if suite == "apollo7-linked-return":
         from apollo7_chain import verify
         verify(output / "linked-return")
